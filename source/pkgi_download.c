@@ -114,6 +114,7 @@ static size_t write_verify_data(void *buffer, size_t size, size_t nmemb, void *s
         return (realsize);
     }
 
+    pkgi_dialog_error(_("Could not write to the memory stick"));
     return 0;
 }
 
@@ -156,6 +157,7 @@ static int download_data(void)
         if (!pkgi_check_free_space(http_length))
         {
             LOG("error! out of space");
+            pkgi_dialog_error(_("Not enough free space on the memory stick"));
             return 0;
         }
 
@@ -168,7 +170,8 @@ static int download_data(void)
     {
         pkgi_save(resume_file, &sha, sizeof(sha));
 
-        if (!pkgi_dialog_is_cancelled())
+        // a more specific error may already be on screen, don't replace it
+        if (!pkgi_dialog_is_cancelled() && !pkgi_dialog_is_error())
         {
             pkgi_dialog_error(_("HTTP download error"));
         }
@@ -240,6 +243,7 @@ static int download_pkg_file(void)
     {
         if (!create_file()) goto bail;
     }
+
 
     if (!download_data()) goto bail;
 

@@ -115,7 +115,9 @@ static void pkgi_do_download(void)
     }
     pkgi_unlock_process();
 
-    if (pkgi_dialog_is_cancelled())
+    // an error dialog waits for the user, anything else closes on its own.
+    // without this a failed download leaves the progress dialog up forever
+    if (!pkgi_dialog_is_error())
     {
         pkgi_dialog_close();
     }
@@ -466,6 +468,7 @@ static void pkgi_do_main(pkgi_input* input)
         if (!pkgi_check_free_space(item->size))
         {
             LOG("[%.9s] %s - no free space", item->content + 7, item->name);
+            pkgi_dialog_error(_("Not enough free space on the memory stick"));
         }
         else if (item->presence == PresenceInstalled)
         {

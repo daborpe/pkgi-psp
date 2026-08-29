@@ -29,6 +29,10 @@
 #define PKGI_TMP_FOLDER "/PKG"
 #define PKGI_INSTALL_FOLDER "/PSP/GAME"
 
+// stdio buffer for the files read and written by the download and install
+// paths, so the memory stick sees fewer, larger accesses
+#define PKGI_FILE_BUFFER_SIZE (64*1024)
+
 
 #define PKGI_COUNTOF(arr) (sizeof(arr)/sizeof(0[arr]))
 

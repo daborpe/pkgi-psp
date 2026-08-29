@@ -1196,6 +1196,10 @@ static void pkgi_curl_init(CURL *curl)
     curl_easy_setopt(curl, CURLOPT_FAILONERROR, 1L);
     // request using SSL for the FTP transfer if available
     curl_easy_setopt(curl, CURLOPT_USE_SSL, CURLUSESSL_TRY);
+    // abort a stalled transfer instead of blocking until the user cancels.
+    // generous, a psp on a weak wifi link is legitimately slow
+    curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 64L);
+    curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, 120L);
 
     // check for proxy settings
     memset(&proxy_info, 0, sizeof(proxy_info));
@@ -1392,6 +1396,48 @@ int64_t pkgi_get_size(const char* path)
     return st.st_size;
 }
 
+// stdio buffers for the files opened below. the memory stick is slow, and the
+// default stdio buffer is small enough that a download turns into a stream of
+// tiny writes. these are tracked so pkgi_close() can free them.
+static struct {
+    FILE* file;
+    char* buffer;
+} g_file_buffers[4];
+
+static void pkgi_setup_buffer(FILE* fd)
+{
+    for (size_t i = 0; i < PKGI_COUNTOF(g_file_buffers); i++)
+    {
+        if (g_file_buffers[i].file != NULL) continue;
+
+        char* buffer = malloc(PKGI_FILE_BUFFER_SIZE);
+        if (!buffer) return;
+
+        if (setvbuf(fd, buffer, _IOFBF, PKGI_FILE_BUFFER_SIZE) != 0)
+        {
+            free(buffer);
+            return;
+        }
+
+        g_file_buffers[i].file = fd;
+        g_file_buffers[i].buffer = buffer;
+        return;
+    }
+}
+
+
+static void pkgi_release_buffer(FILE* fd)
+{
+    for (size_t i = 0; i < PKGI_COUNTOF(g_file_buffers); i++)
+    {
+        if (g_file_buffers[i].file != fd) continue;
+
+        free(g_file_buffers[i].buffer);
+        g_file_buffers[i].file = NULL;
+        g_file_buffers[i].buffer = NULL;
+        return;
+    }
+}
 void* pkgi_create(const char* path)
 {
     LOG("fopen create on %s", path);
@@ -1402,6 +1448,7 @@ void* pkgi_create(const char* path)
         return NULL;
     }
     LOG("fopen returned fd=%d", fd);
+    pkgi_setup_buffer(fd);
 
     return (void*)fd;
 }
@@ -1416,6 +1463,7 @@ void* pkgi_open(const char* path)
         return NULL;
     }
     LOG("fopen returned fd=%d", fd);
+    pkgi_setup_buffer(fd);
 
     return (void*)fd;
 }
@@ -1430,6 +1478,7 @@ void* pkgi_append(const char* path)
         return NULL;
     }
     LOG("fopen returned fd=%d", fd);
+    pkgi_setup_buffer(fd);
 
     return (void*)fd;
 }
@@ -1452,16 +1501,18 @@ int pkgi_read(void* f, void* buffer, uint32_t size)
 int pkgi_write(void* f, const void* buffer, uint32_t size)
 {
 //    LOG("asking to write %u bytes", size);
-    size_t write = fwrite(buffer, size, 1, (FILE*)f);
-    if (write < 0)
+    // a zero length write is not an error, and fwrite() would report 0 items
+    if (size == 0)
     {
-        LOG("fwrite error 0x%08x", write);
+        return 1;
     }
-    else
+
+    size_t write = fwrite(buffer, 1, size, (FILE*)f);
+    if (write != size)
     {
-//        LOG("wrote %d bytes", write);
+        LOG("fwrite error, wrote %u of %u bytes", (uint32_t)write, size);
     }
-    return (write == 1);
+    return (write == size);
 }
 
 void pkgi_close(void* f)
@@ -1473,6 +1524,8 @@ void pkgi_close(void* f)
     {
         LOG("close error 0x%08x", err);
     }
+    // only after fclose, it flushes through the buffer
+    pkgi_release_buffer(fd);
 }
 
 static size_t curl_write_memory(void *contents, size_t size, size_t nmemb, void *userp)

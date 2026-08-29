@@ -45,6 +45,14 @@ int pkgi_dialog_is_open(void)
     return dialog_type != DialogNone;
 }
 
+int pkgi_dialog_is_error(void)
+{
+    pkgi_dialog_lock();
+    int result = (dialog_type == DialogError);
+    pkgi_dialog_unlock();
+    return result;
+}
+
 int pkgi_dialog_is_cancelled(void)
 {
     return dialog_cancelled;
@@ -108,6 +116,8 @@ void pkgi_dialog_error(const char* text)
 {
     pkgi_dialog_lock();
     pkgi_dialog_data_init(DialogError, _("ERROR"), text);
+    // an error is always dismissable, whatever the previous dialog allowed
+    dialog_allow_close = 1;
     pkgi_dialog_unlock();
 }
 
@@ -192,6 +202,10 @@ void pkgi_do_dialog(pkgi_input* input)
 
         if (dialog_delta < 0 && (dialog_width <= 0 || dialog_height <= 0))
         {
+            // the flag must not outlive the dialog: the main loop keeps
+            // calling close() while it is set, and the next download would
+            // start already cancelled
+            dialog_cancelled = 0;
             dialog_type = DialogNone;
             dialog_text[0] = 0;
             dialog_extra[0] = 0;
