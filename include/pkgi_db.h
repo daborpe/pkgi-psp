@@ -103,6 +103,7 @@ int pkgi_db_load_xml_updates(const char* content_id, const char* name);
 
 void pkgi_db_configure(const char* search, const Config* config);
 
+void pkgi_db_refresh_presence(void);
 uint32_t pkgi_db_count(void);
 uint32_t pkgi_db_total(void);
 DbItem* pkgi_db_get(uint32_t index);

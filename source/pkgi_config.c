@@ -61,7 +61,8 @@ static DbSortOrder parse_order(const char* value, DbSortOrder order)
 
 static DbSortOrder parse_filter(char* value, uint32_t filter)
 {
-    uint32_t result = 0;
+    // the filter line only lists regions, keep the presence bits
+    uint32_t result = filter & (DbFilterInstalled | DbFilterMissing);
 
     char* start = value;
     for (;;)
@@ -180,6 +181,14 @@ void pkgi_load_config(Config* config, char* refresh_url, uint32_t refresh_len)
             else if (pkgi_stricmp(key, "filter") == 0)
             {
                 config->filter = parse_filter(value, DbFilterAll);
+            }
+            else if (pkgi_stricmp(key, "hide_installed") == 0)
+            {
+                config->filter &= ~DbFilterInstalled;
+            }
+            else if (pkgi_stricmp(key, "hide_missing") == 0)
+            {
+                config->filter &= ~DbFilterMissing;
             }
             else if (pkgi_stricmp(key, "no_version_check") == 0)
             {
@@ -300,6 +309,16 @@ void pkgi_save_config(const Config* config, const char* update_url, uint32_t upd
         sep = ",";
     }
     len += pkgi_snprintf(data + len, sizeof(data) - len, "\n");
+
+    if (!(config->filter & DbFilterInstalled))
+    {
+        len += pkgi_snprintf(data + len, sizeof(data) - len, "hide_installed 1\n");
+    }
+
+    if (!(config->filter & DbFilterMissing))
+    {
+        len += pkgi_snprintf(data + len, sizeof(data) - len, "hide_missing 1\n");
+    }
 
     if (!config->version_check)
     {

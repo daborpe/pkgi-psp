@@ -15,6 +15,7 @@ static MenuResult menu_result;
 static int32_t menu_width;
 static int32_t menu_delta;
 static int32_t pkgi_menu_width = 0;
+static uint32_t menu_scroll;   // first entry drawn, for scrolling
 
 typedef enum {
     MenuSearch,
@@ -25,63 +26,61 @@ typedef enum {
     MenuRefresh,
     MenuMode,
     MenuUpdate,
-    MenuKeepPkg,
-    MenuContent
+    MenuKeepPkg
 } MenuType;
 
 typedef struct {
     MenuType type;
     const char* text;
     uint32_t value;
+    const char* label;   // translation key, also the untranslated text
 } MenuEntry;
 
 static MenuEntry menu_entries[] =
 {
-    { MenuSearch, "Search...", 0 },
-    { MenuSearchClear, PKGI_UTF8_CLEAR " clear", 0 },
+    { MenuSearch, "Search...", 0, "Search..." },
+    { MenuSearchClear, PKGI_UTF8_CLEAR " clear", 0, "clear" },
 
-    { MenuText, "Sort by:", 0 },
-    { MenuSort, "Title", SortByTitle },
-    { MenuSort, "Region", SortByRegion },
-    { MenuSort, "Name", SortByName },
-    { MenuSort, "Size", SortBySize },
+    { MenuText, "Sort by:", 0, "Sort by:" },
+    { MenuSort, "Title", SortByTitle, "Title" },
+    { MenuSort, "Region", SortByRegion, "Region" },
+    { MenuSort, "Name", SortByName, "Name" },
+    { MenuSort, "Size", SortBySize, "Size" },
 
-    { MenuText, "Content:", 0 },
-    { MenuContent, "All", 0 },
+    { MenuText, "Content:", 0, "Content:" },
+    { MenuFilter, "Games", DbFilterContentGame, "Games" },
+    { MenuFilter, "DLCs", DbFilterContentDLC, "DLCs" },
+    { MenuFilter, "Themes", DbFilterContentTheme, "Themes" },
+    { MenuFilter, "PSX", DbFilterContentPSX, "PSX" },
+    { MenuFilter, "Demos", DbFilterContentDemo, "Demos" },
+    { MenuFilter, "Updates", DbFilterContentUpdate, "Updates" },
+    { MenuFilter, "Emulators", DbFilterContentEmulator, "Emulators" },
+    { MenuFilter, "Apps", DbFilterContentApp, "Apps" },
+    { MenuFilter, "Local PKGs", DbFilterContentLocal, "Local PKGs" },
 
-    { MenuRefresh, "Refresh...", 0 },
+    { MenuRefresh, "Refresh...", 0, "Refresh..." },
 
-    { MenuText, "Regions:", 0 },
-    { MenuFilter, "Asia", DbFilterRegionASA },
-    { MenuFilter, "Europe", DbFilterRegionEUR },
-    { MenuFilter, "Japan", DbFilterRegionJPN },
-    { MenuFilter, "USA", DbFilterRegionUSA },
+    { MenuText, "Regions:", 0, "Regions:" },
+    { MenuFilter, "Asia", DbFilterRegionASA, "Asia" },
+    { MenuFilter, "Europe", DbFilterRegionEUR, "Europe" },
+    { MenuFilter, "Japan", DbFilterRegionJPN, "Japan" },
+    { MenuFilter, "USA", DbFilterRegionUSA, "USA" },
 
-    { MenuText, "Options:", 0 },
-    { MenuMode, "Digital", 0 },
-    { MenuKeepPkg, "Keep PKGs", 1 },
-    { MenuUpdate, "Updates", 1 },
-};
+    { MenuText, "Show:", 0, "Show:" },
+    { MenuFilter, "Installed", DbFilterInstalled, "Installed" },
+    { MenuFilter, "Not installed", DbFilterMissing, "Not installed" },
 
-static MenuEntry content_entries[] = 
-{
-    { MenuFilter, "All", DbFilterAllContent },
-    { MenuFilter, "Games", DbFilterContentGame },
-    { MenuFilter, "DLCs", DbFilterContentDLC },
-    { MenuFilter, "Themes", DbFilterContentTheme },
-    { MenuFilter, "PSX", DbFilterContentPSX },
-    { MenuFilter, "Demos", DbFilterContentDemo },
-    { MenuFilter, "Updates", DbFilterContentUpdate },
-    { MenuFilter, "Emulators", DbFilterContentEmulator },
-    { MenuFilter, "Apps", DbFilterContentApp },
-    { MenuFilter, "Local PKGs", DbFilterContentLocal }
+    { MenuText, "Options:", 0, "Options:" },
+    { MenuMode, "Digital", 0, "Digital" },
+    { MenuKeepPkg, "Keep PKGs", 1, "Keep PKGs" },
+    { MenuUpdate, "Updates", 1, "Updates" },
 };
 
 static MenuEntry format_entries[] = 
 {
-    { MenuMode, "Digital", 0 },
-    { MenuMode, "ISO", 1 },
-    { MenuMode, "CSO", 2 }
+    { MenuMode, "Digital", 0, "Digital" },
+    { MenuMode, "ISO", 1, "ISO" },
+    { MenuMode, "CSO", 2, "CSO" }
 };
 
 int pkgi_menu_is_open(void)
@@ -99,12 +98,30 @@ void pkgi_menu_get(Config* config)
     *config = menu_config;
 }
 
+static void translate_entries(MenuEntry* entries, uint32_t size)
+{
+    static char clear_text[64];
+
+    for (uint32_t i = 0; i < size; i++)
+    {
+        if (entries[i].type == MenuSearchClear)
+        {
+            pkgi_snprintf(clear_text, sizeof(clear_text), PKGI_UTF8_CLEAR " %s", _(entries[i].label));
+            entries[i].text = clear_text;
+        }
+        else
+        {
+            entries[i].text = _(entries[i].label);
+        }
+    }
+}
+
 static void set_max_width(const MenuEntry* entries, int size)
 {
     for (int j, i = 0; i < size; i++)
     {
-        if ((j = pkgi_text_width(entries[i].text) + PKGI_MENU_LEFT_PADDING*2) > pkgi_menu_width/2)
-            pkgi_menu_width = j*2;
+        if ((j = pkgi_text_width(entries[i].text) + PKGI_MENU_LEFT_PADDING*2) > pkgi_menu_width)
+            pkgi_menu_width = j;
     }
 }
 
@@ -116,46 +133,16 @@ void pkgi_menu_start(int search_clear, const Config* config)
     menu_config = *config;
     menu_allow_refresh = config->allow_refresh;
 
-    menu_entries[0].text = _("Search...");
-    menu_entries[2].text = _("Sort by:");
-    menu_entries[3].text = _("Title");
-    menu_entries[4].text = _("Region");
-    menu_entries[5].text = _("Name");
-    menu_entries[6].text = _("Size");
-    menu_entries[7].text = _("Content:");
-    menu_entries[8].text = _("All");
-    menu_entries[9].text = _("Refresh...");
-    menu_entries[10].text = _("Regions:");
-    menu_entries[11].text = _("Asia");
-    menu_entries[12].text = _("Europe");
-    menu_entries[13].text = _("Japan");
-    menu_entries[14].text = _("USA");
-    menu_entries[15].text = _("Options:");
-    menu_entries[16].text = _("ISO");
-    menu_entries[17].text = _("Keep PKGs");
-    menu_entries[18].text = _("Updates");
+    menu_scroll = 0;
 
-    content_entries[0].text = _("All");
-    content_entries[1].text = _("Games");
-    content_entries[2].text = _("DLCs");
-    content_entries[3].text = _("Themes");
-    content_entries[4].text = _("PSX");
-    content_entries[5].text = _("Demos");
-    content_entries[6].text = _("Updates");
-    content_entries[7].text = _("Emulators");
-    content_entries[8].text = _("Apps");
-    content_entries[9].text = _("Local PKGs");
-
-    format_entries[0].text = _("Digital");
-    format_entries[1].text = _("ISO");
-    format_entries[2].text = _("CSO");
+    translate_entries(menu_entries, PKGI_COUNTOF(menu_entries));
+    translate_entries(format_entries, PKGI_COUNTOF(format_entries));
 
     if (pkgi_menu_width)
         return;
 
     pkgi_menu_width = PKGI_MENU_WIDTH;
     set_max_width(menu_entries, PKGI_COUNTOF(menu_entries));
-    set_max_width(content_entries, PKGI_COUNTOF(content_entries));
 }
 
 int pkgi_do_menu(pkgi_input* input)
@@ -279,16 +266,6 @@ int pkgi_do_menu(pkgi_input* input)
         {
             menu_config.version_check ^= menu_entries[menu_selected].value;
         }
-        else if (type == MenuContent)
-        {
-            menu_config.filter ^= content_entries[menu_config.content].value;
-
-            menu_config.content++;
-            if (menu_config.content == MAX_CONTENT_TYPES)
-                menu_config.content = 0;
-
-            menu_config.filter ^= content_entries[menu_config.content].value;
-        }
     }
 
     if (menu_width != pkgi_menu_width)
@@ -297,35 +274,50 @@ int pkgi_do_menu(pkgi_input* input)
     }
 
     int font_height = pkgi_text_height("M");
+    // one row short of the exact fit, headings take half a row of spacing
+    uint32_t visible_rows = (PKGI_MENU_HEIGHT - PKGI_MENU_TOP_PADDING*2) / font_height - 1;
+
+    if (menu_selected < menu_scroll)
+    {
+        menu_scroll = menu_selected;
+    }
+    else if (menu_selected >= menu_scroll + visible_rows)
+    {
+        menu_scroll = menu_selected - visible_rows + 1;
+    }
 
     int y = PKGI_MENU_TOP_PADDING;
-    for (uint32_t i = 0; i < PKGI_COUNTOF(menu_entries); i++)
+    for (uint32_t i = menu_scroll; i < PKGI_COUNTOF(menu_entries); i++)
     {
         const MenuEntry* entry = menu_entries + i;
 
-        MenuType type = entry->type;
-        if (type == MenuText)
+        if (y + font_height > PKGI_MENU_HEIGHT - PKGI_MENU_TOP_PADDING)
         {
-            y += font_height;
+            break;
         }
-        else if (type == MenuSearchClear && !menu_search_clear)
+
+        MenuType type = entry->type;
+        if (type == MenuSearchClear && !menu_search_clear)
         {
             continue;
         }
-        else if (type == MenuRefresh)
+        else if (type == MenuRefresh && !menu_allow_refresh)
         {
-            if (!menu_allow_refresh)
-            {
-                continue;
-            }
-            y += font_height;
+            continue;
         }
 
-        int x = PKGI_SCREEN_WIDTH - (pkgi_menu_width + PKGI_MAIN_HMARGIN) + PKGI_MENU_LEFT_PADDING + (i > 9 ? pkgi_menu_width/2 : 0);
-        if (i == 10)
+        // breathing room above each heading, but not at the top of the view
+        if (type == MenuText && i > menu_scroll)
         {
-            y = PKGI_MENU_TOP_PADDING + font_height*2;
+            y += font_height / 2;
+
+            if (y + font_height > PKGI_MENU_HEIGHT - PKGI_MENU_TOP_PADDING)
+            {
+                break;
+            }
         }
+
+        int x = PKGI_SCREEN_WIDTH - (pkgi_menu_width + PKGI_MAIN_HMARGIN) + PKGI_MENU_LEFT_PADDING;
 
         char text[64];
         if (type == MenuSearch || type == MenuSearchClear || type == MenuText || type == MenuRefresh)
@@ -366,21 +358,14 @@ int pkgi_do_menu(pkgi_input* input)
             pkgi_snprintf(text, sizeof(text), "%s %s",
                 menu_config.version_check == entry->value ? PKGI_UTF8_CHECK_ON : PKGI_UTF8_CHECK_OFF, entry->text);            
         }
-        else if (type == MenuContent)
-        {
-            pkgi_snprintf(text, sizeof(text), PKGI_UTF8_CLEAR " %s", content_entries[menu_config.content].text);
-        }
         
         if (menu_selected == i)
         {
-            pkgi_draw_fill_rect_z(PKGI_SCREEN_WIDTH - (pkgi_menu_width + PKGI_MAIN_HMARGIN/2) + (i > 9 ? pkgi_menu_width/2 : 0), y, PKGI_MENU_Z, pkgi_menu_width/2 - PKGI_MAIN_HMARGIN, font_height, PKGI_COLOR(20, 20, 20));
+            pkgi_draw_fill_rect_z(PKGI_SCREEN_WIDTH - (pkgi_menu_width + PKGI_MAIN_HMARGIN/2), y, PKGI_MENU_Z, pkgi_menu_width - PKGI_MAIN_HMARGIN, font_height, PKGI_COLOR(20, 20, 20));
         }
         pkgi_draw_text_z(x, y, PKGI_MENU_TEXT_Z, PKGI_COLOR_TEXT_MENU, text);
 
-        if (type != MenuSearchClear || !menu_search_clear)
-        {
-            y += font_height;
-        }
+        y += font_height;
     }
 
     return 1;

@@ -13,6 +13,13 @@
 
 #define content_filter(c)   (c ? 1 << (7 + c) : DbFilterAllContent)
 
+// replaces the content bits, a toggle would corrupt the menu checkboxes
+static void set_content_filter(Config* config)
+{
+    config->filter &= ~DbFilterAllContent;
+    config->filter |= content_filter(config->content);
+}
+
 typedef enum  {
     StateError,
     StateRefreshing,
@@ -120,7 +127,10 @@ static void pkgi_do_download(void)
         pkgi_dialog_close();
     }
 
-    item->presence = PresenceUnknown;
+    // presence feeds the sort order, so the list has to be rebuilt
+    pkgi_db_refresh_presence();
+    pkgi_db_configure(search_active ? search_text : NULL, &config);
+
     state = StateMain;
 }
 
@@ -234,9 +244,6 @@ static void cb_dialog_exit(int res)
 
 static void cb_dialog_download(int res)
 {
-    DbItem* item = pkgi_db_get(selected_item);
-
-    item->presence = PresenceMissing;
     pkgi_dialog_start_progress(_("Downloading..."), _("Preparing..."), 0);
     state = StateDownload;
 }
@@ -268,13 +275,11 @@ static void pkgi_do_main(pkgi_input* input)
 
         if (input->active & PKGI_BUTTON_LEFT)
         {
-            config.filter ^= content_filter(config.content);
-
             if (config.content == 0)
                 config.content = MAX_CONTENT_TYPES;
 
             config.content--;
-            config.filter ^= content_filter(config.content);
+            set_content_filter(&config);
 
             pkgi_db_configure(search_active ? search_text : NULL, &config);
             reposition();
@@ -283,13 +288,11 @@ static void pkgi_do_main(pkgi_input* input)
 
         if (input->active & PKGI_BUTTON_RIGHT)
         {
-            config.filter ^= content_filter(config.content);
-
             config.content++;
             if (config.content == MAX_CONTENT_TYPES)
                 config.content = 0;
 
-            config.filter ^= content_filter(config.content);
+            set_content_filter(&config);
 
             pkgi_db_configure(search_active ? search_text : NULL, &config);
             reposition();
