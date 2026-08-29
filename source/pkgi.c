@@ -11,7 +11,15 @@
 #include <mini18n.h>
 #include <SDL2/SDL.h>
 
-#define content_filter(c)   (c ? 1 << (7 + c) : DbFilterAllContent)
+// untyped items stay visible whatever category is selected
+#define content_filter(c)   (c ? ((1 << (7 + c)) | DbFilterContentUnknown) : DbFilterAllContent)
+
+// replaces the content bits, a toggle would corrupt the menu checkboxes
+static void set_content_filter(Config* config)
+{
+    config->filter &= ~DbFilterAllContent;
+    config->filter |= content_filter(config->content);
+}
 
 typedef enum  {
     StateError,
@@ -115,12 +123,16 @@ static void pkgi_do_download(void)
     }
     pkgi_unlock_process();
 
-    if (pkgi_dialog_is_cancelled())
+    // an error dialog waits for the user, anything else closes on its own
+    if (!pkgi_dialog_is_error())
     {
         pkgi_dialog_close();
     }
 
-    item->presence = PresenceUnknown;
+    // presence feeds the sort order, so the list has to be rebuilt
+    pkgi_db_refresh_presence();
+    pkgi_db_configure(search_active ? search_text : NULL, &config);
+
     state = StateMain;
 }
 
@@ -234,9 +246,6 @@ static void cb_dialog_exit(int res)
 
 static void cb_dialog_download(int res)
 {
-    DbItem* item = pkgi_db_get(selected_item);
-
-    item->presence = PresenceMissing;
     pkgi_dialog_start_progress(_("Downloading..."), _("Preparing..."), 0);
     state = StateDownload;
 }
@@ -268,13 +277,11 @@ static void pkgi_do_main(pkgi_input* input)
 
         if (input->active & PKGI_BUTTON_LEFT)
         {
-            config.filter ^= content_filter(config.content);
-
             if (config.content == 0)
                 config.content = MAX_CONTENT_TYPES;
 
             config.content--;
-            config.filter ^= content_filter(config.content);
+            set_content_filter(&config);
 
             pkgi_db_configure(search_active ? search_text : NULL, &config);
             reposition();
@@ -283,13 +290,11 @@ static void pkgi_do_main(pkgi_input* input)
 
         if (input->active & PKGI_BUTTON_RIGHT)
         {
-            config.filter ^= content_filter(config.content);
-
             config.content++;
             if (config.content == MAX_CONTENT_TYPES)
                 config.content = 0;
 
-            config.filter ^= content_filter(config.content);
+            set_content_filter(&config);
 
             pkgi_db_configure(search_active ? search_text : NULL, &config);
             reposition();
@@ -466,6 +471,7 @@ static void pkgi_do_main(pkgi_input* input)
         if (!pkgi_check_free_space(item->size))
         {
             LOG("[%.9s] %s - no free space", item->content + 7, item->name);
+            pkgi_dialog_error(_("Not enough free space on the memory stick"));
         }
         else if (item->presence == PresenceInstalled)
         {

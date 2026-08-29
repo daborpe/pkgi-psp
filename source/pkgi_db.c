@@ -20,6 +20,9 @@
 #define EXTDB2_ID_SHA256 "\x72\x55\xb4\xce\x97\x59\x5a\xb6\x66\x6a\xc9\x80\x58\xd3\x22\x95\x8d\x9c\x33\x6a\xbd\x25\x21\x43\x79\x10\xb7\x98\x06\x0e\x40\x85"
 #define EXTDB3_ID_SHA256 "\x56\x1a\x55\x30\xd5\xad\xfd\x00\x3c\x40\x42\x6a\xe2\x79\x30\xd6\xcc\xc0\x93\xbd\x1c\xf6\x43\xe7\x9c\x74\xf1\xfb\x8e\xf9\xf4\x7c"
 
+// content type loops are bounded by ContentLocal, so it must stay last
+typedef char pkgi_assert_local_is_last[(ContentLocal == MAX_CONTENT_TYPES - 1) ? 1 : -1];
+
 static char* db_data = NULL;
 static uint32_t db_total;
 static uint32_t db_size;
@@ -65,6 +68,8 @@ static ColumnEntry entries[] =
     { ColumnUrl, "url", "" },
     { ColumnSize, "size", "" },
     { ColumnChecksum, "checksum", "" },
+    // discard slot, so entries[] can be indexed by any ColumnType
+    { ColumnUnknown, "", "" },
 };
 
 static const ColumnType default_format[] =
@@ -272,7 +277,7 @@ static int load_database(uint8_t db_id)
             *ptr++ = 0;
 
             int j;
-            for (j = 0; j < 8; j++) {
+            for (j = 0; j < (int)PKGI_COUNTOF(entries) - 1; j++) {
                 if (pkgi_stricmp(entries[j].text_id, column_name) == 0) {
                     types[column] = entries[j].type;
                 }
@@ -337,6 +342,12 @@ static int load_database(uint8_t db_id)
 
     while (ptr < end && *ptr)
     {
+        // columns this format doesn't map would keep the previous row's values
+        for (uint32_t i = 0; i < PKGI_COUNTOF(entries); i++)
+        {
+            dbf.data[i].data = "";
+        }
+
         column = 0;
         while (ptr < end && column < dbf.total_columns)
         {
@@ -390,6 +401,113 @@ static int load_database(uint8_t db_id)
     return 1;
 }
 
+// ids found on the memory stick, so presence costs one scan instead of
+// two stat() calls per item
+#define MAX_PRESENCE_IDS 2048
+#define TITLEID_LEN   10  // 9 chars, as used by PSP/GAME folders
+#define CONTENTID_LEN 37  // full content id, as used by .resume files
+#define MAX_ISO_NAMES 512
+#define ISO_NAME_LEN  64  // "<title> [<titleid>].iso"
+
+static char installed_ids[MAX_PRESENCE_IDS][TITLEID_LEN];
+static uint32_t installed_count;
+static char incomplete_ids[MAX_PRESENCE_IDS][CONTENTID_LEN];
+static uint32_t incomplete_count;
+static char iso_names[MAX_ISO_NAMES][ISO_NAME_LEN];
+static uint32_t iso_count;
+
+static void scan_ids(const char* path, char* ids, uint32_t row_size, uint32_t max_ids, uint32_t* count, const char* suffix)
+{
+    DIR* d;
+    struct dirent* dirp;
+
+    *count = 0;
+    if ((d = opendir(path)) == NULL)
+        return;
+
+    while ((dirp = readdir(d)) != NULL && *count < max_ids)
+    {
+        if (dirp->d_name[0] == '.')
+            continue;
+
+        uint32_t len = pkgi_strlen(dirp->d_name);
+
+        if (suffix)
+        {
+            const char* dot = pkgi_strrchr(dirp->d_name, '.');
+            if (!dot || pkgi_stricmp(dot, suffix) != 0)
+                continue;
+
+            len = (uint32_t)(dot - dirp->d_name);
+        }
+
+        // a longer name is stored truncated rather than dropped: PSP/GAME
+        // holds folders like <titleid>_DATA next to the plain title ids
+        if (len >= row_size)
+            len = row_size - 1;
+
+        char* row = ids + row_size * (*count);
+        pkgi_memcpy(row, dirp->d_name, len);
+        row[len] = 0;
+
+        (*count)++;
+    }
+    closedir(d);
+}
+
+static int find_id(const char* id, const char* ids, uint32_t row_size, uint32_t count)
+{
+    for (uint32_t i = 0; i < count; i++)
+        if (pkgi_stricmp(ids + row_size * i, id) == 0)
+            return 1;
+
+    return 0;
+}
+
+// an iso is a file named "<title> [<titleid>].iso", so the id is matched
+// inside the name instead of against it
+static int find_iso(const char* titleid)
+{
+    for (uint32_t i = 0; i < iso_count; i++)
+        if (pkgi_stricontains(iso_names[i], titleid))
+            return 1;
+
+    return 0;
+}
+
+static void scan_presence(void)
+{
+    char path[256];
+    const char* dev = pkgi_get_storage_device();
+
+    pkgi_snprintf(path, sizeof(path), "%s%s", dev, PKGI_INSTALL_FOLDER);
+    scan_ids(path, (char*)installed_ids, TITLEID_LEN, MAX_PRESENCE_IDS, &installed_count, NULL);
+
+    pkgi_snprintf(path, sizeof(path), "%s/ISO", dev);
+    scan_ids(path, (char*)iso_names, ISO_NAME_LEN, MAX_ISO_NAMES, &iso_count, NULL);
+
+    pkgi_snprintf(path, sizeof(path), "%s%s", dev, pkgi_get_temp_folder());
+    scan_ids(path, (char*)incomplete_ids, CONTENTID_LEN, MAX_PRESENCE_IDS, &incomplete_count, ".resume");
+
+    LOG("presence scan: %u installed, %u iso, %u incomplete", installed_count, iso_count, incomplete_count);
+
+    for (uint32_t i = 0; i < db_count; i++)
+    {
+        // pkgi_snprintf() loses one character to its size-1, so the 9 char
+        // title id is copied directly
+        char titleid[TITLEID_LEN];
+        pkgi_memcpy(titleid, db[i].content + 7, TITLEID_LEN - 1);
+        titleid[TITLEID_LEN - 1] = 0;
+
+        if (find_id(db[i].content, (char*)incomplete_ids, CONTENTID_LEN, incomplete_count))
+            db[i].presence = PresenceIncomplete;
+        else if (find_id(titleid, (char*)installed_ids, TITLEID_LEN, installed_count) || find_iso(titleid))
+            db[i].presence = PresenceInstalled;
+        else
+            db[i].presence = PresenceMissing;
+    }
+}
+
 static void scan_local_packages(void)
 {
     DIR* d;
@@ -437,7 +555,7 @@ int pkgi_db_update(const char* update_url, uint32_t update_len, char* error, uin
         return 0;
     }
 
-    for (int i = 0; i < MAX_CONTENT_TYPES; i++)
+    for (int i = 0; i < ContentLocal; i++)
     {
         const char* tmp_url = update_url + update_len*i;
 
@@ -477,6 +595,7 @@ int pkgi_db_reload(char* error, uint32_t error_size)
     }
 
     scan_local_packages();
+    scan_presence();
     LOG("finished db update, %u total items", db_count);
 
     if (db_count == 0)
@@ -494,7 +613,7 @@ static void swap(uint32_t a, uint32_t b)
     db_item[b] = temp;
 }
 
-static int matches(GameRegion region, ContentType content, uint32_t filter)
+static int matches(GameRegion region, ContentType content, DbPresence presence, uint32_t filter)
 {
     return ((region == RegionASA && (filter & DbFilterRegionASA))
         || (region == RegionEUR && (filter & DbFilterRegionEUR))
@@ -511,7 +630,10 @@ static int matches(GameRegion region, ContentType content, uint32_t filter)
         || (content == ContentEmulator && (filter & DbFilterContentEmulator))
         || (content == ContentApp && (filter & DbFilterContentApp))
         || (content == ContentLocal && (filter & DbFilterContentLocal))
-        || (content == ContentUnknown));
+        || (content == ContentUnknown && (filter & DbFilterContentUnknown)))
+
+        && ((presence == PresenceInstalled && (filter & DbFilterInstalled))
+        || (presence != PresenceInstalled && (filter & DbFilterMissing)));
 }
 
 static int lower(const DbItem* a, const DbItem* b, DbSort sort, DbSortOrder order, uint32_t filter)
@@ -537,8 +659,8 @@ static int lower(const DbItem* a, const DbItem* b, DbSort sort, DbSortOrder orde
         cmp = a->size < b->size;
     }
 
-    int matches_a = matches(reg_a, a->type, filter);
-    int matches_b = matches(reg_b, b->type, filter);
+    int matches_a = matches(reg_a, a->type, a->presence, filter);
+    int matches_b = matches(reg_b, b->type, b->presence, filter);
 
     if (matches_a == matches_b)
     {
@@ -632,7 +754,7 @@ void pkgi_db_configure(const char* search, const Config* config)
             uint32_t middle = (low + high) / 2;
 
             GameRegion region = pkgi_get_region(db_item[middle]->content);
-            if (matches(region, db_item[middle]->type, config->filter))
+            if (matches(region, db_item[middle]->type, db_item[middle]->presence, config->filter))
             {
                 low = middle + 1;
             }
@@ -653,6 +775,11 @@ void pkgi_db_get_update_status(uint32_t* updated, uint32_t* total)
 {
     *updated = db_size;
     *total = db_total;
+}
+
+void pkgi_db_refresh_presence(void)
+{
+    scan_presence();
 }
 
 uint32_t pkgi_db_count(void)

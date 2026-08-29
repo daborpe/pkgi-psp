@@ -41,10 +41,12 @@ typedef enum {
     DbFilterContentEmulator = 0x004000,
     DbFilterContentApp      = 0x008000,
     DbFilterContentLocal    = 0x010000,
+    DbFilterContentUnknown  = 0x020000,
 
     DbFilterAllRegions = DbFilterRegionUSA | DbFilterRegionEUR | DbFilterRegionJPN | DbFilterRegionASA,
     DbFilterAllContent = DbFilterContentGame | DbFilterContentDLC | DbFilterContentTheme | DbFilterContentPSX | 
-                         DbFilterContentDemo | DbFilterContentUpdate | DbFilterContentEmulator | DbFilterContentApp | DbFilterContentLocal,
+                         DbFilterContentDemo | DbFilterContentUpdate | DbFilterContentEmulator | DbFilterContentApp | DbFilterContentLocal |
+                         DbFilterContentUnknown,
     DbFilterAll = DbFilterAllRegions | DbFilterAllContent | DbFilterInstalled | DbFilterMissing,
 } DbFilter;
 
@@ -103,6 +105,7 @@ int pkgi_db_load_xml_updates(const char* content_id, const char* name);
 
 void pkgi_db_configure(const char* search, const Config* config);
 
+void pkgi_db_refresh_presence(void);
 uint32_t pkgi_db_count(void);
 uint32_t pkgi_db_total(void);
 DbItem* pkgi_db_get(uint32_t index);
